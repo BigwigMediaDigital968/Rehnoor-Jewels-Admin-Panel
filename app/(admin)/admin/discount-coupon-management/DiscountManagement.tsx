@@ -33,9 +33,18 @@ interface Coupon {
   discountValue: number;
   maxDiscountAmount?: number | null;
   minOrderAmount: number;
+  minItemCount?: number;
   usageLimitTotal: number | null;
   usageLimitPerUser: number;
   usageCount: number;
+  isAutoApply?: boolean;
+  priority?: number;
+  showInCart?: boolean;
+  restrictions?: {
+    newCustomersOnly?: boolean;
+    existingCustomersOnly?: boolean;
+    [k: string]: unknown;
+  };
   startsAt: string;
   expiresAt: string | null;
   isActive: boolean;
@@ -113,13 +122,26 @@ const discountLabel = (c: Coupon) => {
 // ─────────────────────────────────────────────────────────────────────────────
 // API CALLS
 // ─────────────────────────────────────────────────────────────────────────────
+// Admin coupon routes require the admin JWT (same token as other admin pages)
+function getToken() {
+  return typeof window !== "undefined"
+    ? localStorage.getItem("admin_token") || ""
+    : "";
+}
+
 async function apiFetch(path: string, opts: RequestInit = {}) {
   const res = await fetch(`${API}/api/admin/coupons${path}`, {
-    headers: { "Content-Type": "application/json" },
     credentials: "include",
     ...opts,
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${getToken()}`,
+      ...(opts.headers || {}),
+    },
   });
-  const data = await res.json();
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 || res.status === 403)
+    throw new Error("Your admin session has expired. Please log in again.");
   if (!res.ok) throw new Error(data.message || "Request failed");
   return data;
 }
@@ -193,6 +215,7 @@ function ConfirmModal({
   message,
   confirmLabel = "Confirm",
   danger = false,
+  requireText,
   onConfirm,
   onCancel,
 }: {
@@ -201,10 +224,21 @@ function ConfirmModal({
   message: string;
   confirmLabel?: string;
   danger?: boolean;
-  onConfirm: () => void;
+  /** Destructive actions: user must type this exactly to enable confirm */
+  requireText?: string;
+  onConfirm: () => void | Promise<void>;
   onCancel: () => void;
 }) {
+  const [typed, setTyped] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (open) {
+      setTyped("");
+      setBusy(false);
+    }
+  }, [open, requireText]);
   if (!open) return null;
+  const matches = !requireText || typed.trim().toUpperCase() === requireText.toUpperCase();
   return (
     <div style={overlayStyle} onClick={onCancel}>
       <div
@@ -233,19 +267,50 @@ function ConfirmModal({
         >
           {message}
         </p>
+        {requireText && (
+          <div style={{ marginTop: -12, marginBottom: 20 }}>
+            <label
+              htmlFor="confirm-text"
+              style={{ display: "block", fontFamily: "sans-serif", fontSize: 13, color: T.charcoal, marginBottom: 6 }}
+            >
+              Type <strong style={{ fontFamily: "monospace" }}>{requireText}</strong> to confirm
+            </label>
+            <input
+              id="confirm-text"
+              autoFocus
+              autoComplete="off"
+              spellCheck={false}
+              value={typed}
+              onChange={(e) => setTyped(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && matches && !busy) {
+                  setBusy(true);
+                  Promise.resolve(onConfirm()).finally(() => setBusy(false));
+                }
+              }}
+              style={{ width: "100%", padding: "10px 12px", borderRadius: 8, border: `1px solid ${T.bone}`, fontSize: 14, fontFamily: "monospace", textTransform: "uppercase", outline: "none" }}
+            />
+          </div>
+        )}
         <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
           <button onClick={onCancel} style={btnSecondary}>
             Cancel
           </button>
           <button
-            onClick={onConfirm}
+            onClick={() => {
+              if (!matches || busy) return;
+              setBusy(true);
+              Promise.resolve(onConfirm()).finally(() => setBusy(false));
+            }}
+            aria-disabled={!matches || busy}
             style={{
               ...btnPrimary,
               background: danger ? T.red : T.emerald,
-              cursor: "pointer",
+              cursor: matches && !busy ? "pointer" : "not-allowed",
+              opacity: matches && !busy ? 1 : 0.5,
             }}
           >
-            {confirmLabel}
+            {busy ? "Working…" : confirmLabel}
           </button>
         </div>
       </div>
@@ -481,6 +546,11 @@ type DiscountForm = {
   isActive: boolean;
   isPaused: boolean;
   isStackable: boolean;
+  isAutoApply: boolean;
+  priority: number;
+  showInCart: boolean;
+  newCustomersOnly: boolean;
+  existingCustomersOnly: boolean;
   tags: string;
   internalNote: string;
   applicableProducts: string[];
@@ -504,6 +574,11 @@ const emptyForm : DiscountForm = {
   isActive: true,
   isPaused: false,
   isStackable: false,
+  isAutoApply: false,
+  priority: 0,
+  showInCart: true,
+  newCustomersOnly: false,
+  existingCustomersOnly: false,
   tags: "",
   internalNote: "",
   applicableProducts: [],
@@ -1158,7 +1233,7 @@ function CouponFormModal({
                   placeholder="e.g. 1"
                 />
               </Field>
-              <Field label="Discount on 'Get' item (%)">
+              <Field label="Discount on 'Get' item (%) — 100 = free">
                 <input
                   style={inputStyle}
                   type="number"
@@ -1273,6 +1348,10 @@ function CouponFormModal({
             {[
               { key: "isActive", label: "Active" },
               { key: "isStackable", label: "Stackable with other coupons" },
+              { key: "showInCart", label: "Show in cart drawer offers" },
+              { key: "isAutoApply", label: "Apply automatically (no code needed)" },
+              { key: "newCustomersOnly", label: "New customers only" },
+              { key: "existingCustomersOnly", label: "Existing customers only" },
             ].map(({ key, label }) => (
               <label
                 key={key}
@@ -1330,6 +1409,24 @@ function CouponFormModal({
               </label>
             ))}
           </div>
+
+          {form.newCustomersOnly && form.existingCustomersOnly && (
+            <p style={{ fontSize: 12, color: "#b91c1c", fontFamily: "sans-serif" }}>
+              Choose either “New customers only” or “Existing customers only”, not both.
+            </p>
+          )}
+
+          {form.isAutoApply && (
+            <Field label="Auto-apply priority (higher wins when several qualify)">
+              <input
+                style={inputStyle}
+                type="number"
+                value={form.priority}
+                onChange={(e) => set("priority", Number(e.target.value))}
+                placeholder="0"
+              />
+            </Field>
+          )}
         </div>
 
         <div
@@ -1921,8 +2018,10 @@ export default function DiscountManagement() {
   const [confirm, setConfirm] = useState<{
     title: string;
     message: string;
-    action: () => void;
+    action: () => void | Promise<void>;
     danger?: boolean;
+    confirmLabel?: string;
+    requireText?: string;
   } | null>(null);
 
   // Toasts
@@ -1996,11 +2095,29 @@ export default function DiscountManagement() {
   // console.log(products, collections)
 
   // ── Actions ──────────────────────────────────────────────────────────────
+  // Form → API payload. Customer-segment switches live under `restrictions`;
+  // keep any other restriction fields the coupon already has.
+  const toPayload = (form: typeof emptyForm, existing?: Coupon) => {
+    if (form.newCustomersOnly && form.existingCustomersOnly)
+      throw new Error("Choose either new or existing customers only, not both.");
+    const { newCustomersOnly, existingCustomersOnly, ...rest } = form;
+    return {
+      ...rest,
+      priority: Number(form.priority) || 0,
+      minItemCount: Number(form.minItemCount) || 0,
+      restrictions: {
+        ...(existing?.restrictions || {}),
+        newCustomersOnly,
+        existingCustomersOnly,
+      },
+    };
+  };
+
   const handleCreate = async (form: typeof emptyForm) => {
     await apiFetch("/", {
       method: "POST",
       body: JSON.stringify({
-        ...form,
+        ...toPayload(form),
         discountValue: Number(form.discountValue),
         minOrderAmount: Number(form.minOrderAmount),
         usageLimitTotal: form.usageLimitTotal
@@ -2027,7 +2144,7 @@ export default function DiscountManagement() {
     await apiFetch(`/${id}`, {
       method: "PUT",
       body: JSON.stringify({
-        ...form,
+        ...toPayload(form, formModal?.coupon ?? undefined),
         discountValue: Number(form.discountValue),
         minOrderAmount: Number(form.minOrderAmount),
         usageLimitTotal: form.usageLimitTotal
@@ -2089,28 +2206,26 @@ export default function DiscountManagement() {
   };
 
   const handleDelete = (c: Coupon) => {
+    const used = (c.usageCount || 0) > 0;
     setConfirm({
-      title: "Delete Coupon",
-      message:
-        c.usageCount > 0
-          ? `Coupon "${c.code}" has ${c.usageCount} redemption(s). It will be deactivated instead of deleted to preserve order history.`
-          : `Are you sure you want to permanently delete coupon "${c.code}"? This cannot be undone.`,
+      title: `Delete ${c.code}?`,
+      message: used
+        ? `This coupon has been used ${c.usageCount} time${c.usageCount > 1 ? "s" : ""}. Deleting it removes the code and its usage analytics permanently. Past orders keep their discount details. To keep the history instead, deactivate it.`
+        : `This permanently deletes the coupon. Customers will no longer be able to use ${c.code}.`,
       danger: true,
-      confirmLabel: "Delete",
+      confirmLabel: "Delete permanently",
+      requireText: used ? c.code : undefined,
       action: async () => {
         try {
           await apiFetch(`/${c._id}`, { method: "DELETE" });
-          toast(
-            "success",
-            c.usageCount > 0 ? "Coupon deactivated." : "Coupon deleted.",
-          );
+          toast("success", `Coupon ${c.code} deleted.`);
+          setConfirm(null);
           fetchCoupons();
-        } catch {
-          toast("error", "Delete failed.");
+        } catch (e) {
+          toast("error", e instanceof Error ? e.message : "Delete failed.");
         }
-        setConfirm(null);
       },
-    } as { title: string; message: string; action: () => void; danger?: boolean });
+    });
   };
 
   const openEdit = (c: Coupon) => {
@@ -2154,7 +2269,7 @@ export default function DiscountManagement() {
       maxDiscountAmount:
         c.maxDiscountAmount != null ? String(c.maxDiscountAmount) : "",
       minOrderAmount: c.minOrderAmount,
-      minItemCount: 0,
+      minItemCount: c.minItemCount ?? 0,
       usageLimitTotal:
         c.usageLimitTotal != null ? String(c.usageLimitTotal) : "",
       usageLimitPerUser: c.usageLimitPerUser,
@@ -2163,11 +2278,22 @@ export default function DiscountManagement() {
       isActive: c.isActive,
       isPaused: c.isPaused,
       isStackable: c.isStackable,
+      isAutoApply: !!c.isAutoApply,
+      priority: c.priority ?? 0,
+      showInCart: c.showInCart !== false,
+      newCustomersOnly: !!c.restrictions?.newCustomersOnly,
+      existingCustomersOnly: !!c.restrictions?.existingCustomersOnly,
       tags: (c.tags || []).join(", "),
       internalNote: c.internalNote || "",
       applicableProducts: c.applicableProducts || [],
       applicableCollections: c.applicableCollections || [],
-      buyXGetY: c.buyXGetY,
+      // Stored 0 is treated as "free" by the backend — show it as 100
+      buyXGetY: c.buyXGetY
+        ? {
+            ...c.buyXGetY,
+            getDiscountPercent: c.buyXGetY.getDiscountPercent || 100,
+          }
+        : c.buyXGetY,
     };
   };
 
@@ -2204,6 +2330,8 @@ export default function DiscountManagement() {
         title={confirm?.title || ""}
         message={confirm?.message || ""}
         danger={confirm?.danger}
+        confirmLabel={confirm?.confirmLabel}
+        requireText={confirm?.requireText}
         onConfirm={() => confirm?.action()}
         onCancel={() => setConfirm(null)}
       />
@@ -2629,6 +2757,7 @@ export default function DiscountManagement() {
                         key={title}
                         className="action-btn"
                         title={title}
+                        aria-label={`${title} ${c.code}`}
                         onClick={action}
                         style={{
                           width: 28,
