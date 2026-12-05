@@ -972,12 +972,21 @@ function CouponFormModal({
 
   const [formTab, setFormTab] = useState<FormTabKey>("details");
 
+  // Start from THIS coupon's inclusion (empty = storewide). Previously these
+  // were seeded with the whole catalogue, so every saved coupon ended up
+  // "limited" to all products + all collections.
+  const idsOf = (arr?: unknown[]) =>
+    (arr ?? [])
+      .map((x) =>
+        typeof x === "string" ? x : (x as { _id?: string } | null)?._id,
+      )
+      .filter((x): x is string => !!x);
   const [selectedProductIds, setSelectedProductIds] = useState<string[]>(
-    products?.map((p) => (typeof p === "string" ? p : p._id)) ?? [],
+    idsOf(initial?.applicableProducts),
   );
-  const [selectedCollectionIds, setSelectedCollectionIds] = useState<
-    string[]
-  >(collections?.map((c) => (typeof c === "string" ? c : c._id)) ?? []);
+  const [selectedCollectionIds, setSelectedCollectionIds] = useState<string[]>(
+    idsOf(initial?.applicableCollections),
+  );
 
   const [productPopup, setProductPopup] = useState<ProductSummary | null>(
     null,
@@ -1443,8 +1452,18 @@ function CouponFormModal({
               lineHeight: 1.5,
             }}
           >
-            Leave empty to apply this coupon storewide. Selecting products
-            restricts it to those items only.
+            Leave both Products and Collections empty to apply this coupon
+            storewide. Otherwise it applies to the selected products{" "}
+            <strong>plus</strong> everything in the selected collections.
+            {selectedProductIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedProductIds([])}
+                style={{ marginLeft: 8, color: T.red, background: "none", border: "none", cursor: "pointer", textDecoration: "underline", fontSize: 13 }}
+              >
+                Clear {selectedProductIds.length} selected
+              </button>
+            )}
           </p>
           <ProductPicker
             selected={selectedProductIds}
@@ -1473,8 +1492,18 @@ function CouponFormModal({
               lineHeight: 1.5,
             }}
           >
-            Leave empty to apply this coupon storewide. Selecting collections
-            restricts it to those items only.
+            Leave both Products and Collections empty to apply this coupon
+            storewide. Otherwise it applies to everything in the selected
+            collections <strong>plus</strong> any selected products.
+            {selectedCollectionIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedCollectionIds([])}
+                style={{ marginLeft: 8, color: T.red, background: "none", border: "none", cursor: "pointer", textDecoration: "underline", fontSize: 13 }}
+              >
+                Clear {selectedCollectionIds.length} selected
+              </button>
+            )}
           </p>
           <CollectionMultiSelect
             collections={collections}
